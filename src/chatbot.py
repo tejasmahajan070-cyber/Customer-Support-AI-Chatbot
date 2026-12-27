@@ -9,38 +9,60 @@ from google import genai
 
 load_dotenv()
 
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+client = genai.Client(
+    api_key=os.getenv("GEMINI_API_KEY")
+)
 
 model = SentenceTransformer("all-MiniLM-L6-v2")
 
-index = faiss.read_index("vector_db/support.index")
+index = faiss.read_index(
+    "vector_db/support.index"
+)
 
-with open("vector_db/support_data.pkl", "rb") as f:
+with open(
+    "vector_db/support_data.pkl",
+    "rb"
+) as f:
     support_data = pickle.load(f)
 
 
-# Retrieve relevant support context
-def retrieve_context(query, top_k=3):
+# Retrieve relevant FAQ and support ticket context
+def retrieve_context(query, top_k=4):
+
     query_embedding = model.encode([query])
 
-    distances, indices = index.search(query_embedding, top_k)
+    distances, indices = index.search(
+        query_embedding,
+        top_k
+    )
 
     results = []
 
-    for idx in indices[0]:
-        if idx < len(support_data):
-            row = support_data.iloc[idx]
+    for distance, idx in zip(
+        distances[0],
+        indices[0]
+    ):
 
-            results.append(
-                f"Customer Issue: {row['Ticket Description']}\n"
-                f"Resolution: {row['Resolution']}"
-            )
+        if idx < 0 or idx >= len(support_data):
+            continue
+
+        row = support_data.iloc[idx]
+
+        results.append(
+            f"Source: {row['Source']}\n"
+            f"Relevance Distance: {distance:.2f}\n"
+            f"Customer Question or Issue: "
+            f"{row['Ticket Description']}\n"
+            f"Answer or Resolution: "
+            f"{row['Resolution']}"
+        )
 
     return "\n\n".join(results)
 
 
-# Generate chatbot response with conversation memory
+# Generate chatbot response
 def chatbot_response(query, chat_history=None):
+
     context = retrieve_context(query)
 
     if chat_history is None:
@@ -48,24 +70,66 @@ def chatbot_response(query, chat_history=None):
 
     conversation = ""
 
-    for message in chat_history:
+    for message in chat_history[-6:]:
+
         conversation += (
-            f"{message['role']}: {message['content']}\n"
+            f"{message['role']}: "
+            f"{message['content']}\n"
         )
 
     prompt = f"""
-You are a helpful customer support AI assistant.
+You are a helpful and professional Customer Support AI Assistant.
 
-Instructions:
-1. Answer using the support context and conversation history.
-2. Do not invent solutions, phone numbers, email addresses,
-   policies, or contact details.
-3. If the context does not contain a reliable answer,
-   clearly say that the available information is insufficient.
-4. For unresolved or complex problems, recommend human support.
-5. Be polite, clear, and helpful.
+Your job is to help customers using the retrieved FAQ answers
+and historical support ticket information.
 
-Support Context:
+IMPORTANT RULES:
+
+1. Understand the customer's actual question before answering.
+
+2. Use retrieved information only when it is relevant
+   to the customer's current problem.
+
+3. FAQ records may contain general knowledge.
+   Support ticket records may contain customer problems
+   and their resolutions.
+
+4. Do not treat unrelated FAQ answers or unrelated
+   historical tickets as solutions to the customer's issue.
+
+5. If a relevant FAQ directly answers the question,
+   explain the answer clearly and naturally.
+
+6. If a relevant support ticket contains a resolution,
+   explain the useful troubleshooting steps in simple language.
+
+7. Never invent company policies, product instructions,
+   refund rules, contact details, or technical solutions.
+
+8. If the retrieved context is irrelevant or insufficient,
+   honestly explain that the available knowledge does not
+   contain a reliable answer.
+
+9. Ask a useful clarification question if the customer's
+   issue is unclear and more information may help.
+
+10. Recommend human support when the problem is complex,
+    unresolved, or cannot be safely answered from context.
+
+11. Maintain conversation context and avoid repeating
+    the same generic answer unnecessarily.
+
+12. Be polite, clear, concise, and helpful.
+
+ESCALATION INSTRUCTION:
+
+If the issue genuinely requires human support,
+include the exact marker [ESCALATE] at the end of your response.
+
+Do not include this marker for normal FAQ answers,
+useful troubleshooting advice, or clarification questions.
+
+Retrieved Support Context:
 {context}
 
 Previous Conversation:
@@ -73,6 +137,8 @@ Previous Conversation:
 
 Current Customer Question:
 {query}
+
+Provide the best helpful answer.
 """
 
     response = client.models.generate_content(
@@ -80,30 +146,19 @@ Current Customer Question:
         contents=prompt
     )
 
-    answer = response.text
+    answer = response.text.strip()
 
-    escalation_keywords = [
-        "insufficient information",
-        "not enough information",
-        "contact support",
-        "human support",
-        "unable to resolve",
-        "cannot resolve",
-        "not able to resolve"
-    ]
+    needs_escalation = "[ESCALATE]" in answer
 
-    needs_escalation = any(
-        keyword in answer.lower()
-        for keyword in escalation_keywords
-    )
+    answer = answer.replace(
+        "[ESCALATE]",
+        ""
+    ).strip()
 
     if needs_escalation:
         answer += """
 
-ESCALATION ALERT
-
 This issue may require assistance from a human support agent.
-Please contact the support team for further assistance.
 """
 
     return answer, needs_escalation
@@ -111,10 +166,11 @@ Please contact the support team for further assistance.
 
 # Generate AI support ticket summary
 def generate_ticket_summary(customer_issue):
+
     prompt = f"""
 You are a customer support ticket summarization assistant.
 
-Create a concise support ticket summary from the customer complaint.
+Create a concise support ticket summary.
 
 Include:
 1. Issue Summary
@@ -124,7 +180,7 @@ Include:
 5. Priority (Low, Medium, High)
 
 Do not invent missing details.
-If any information is unavailable, write "Not specified".
+If information is unavailable, write "Not specified".
 
 Customer Complaint:
 {customer_issue}
@@ -140,6 +196,7 @@ Customer Complaint:
 
 # Main chatbot application
 if __name__ == "__main__":
+
     chat_history = []
 
     print("Customer Support AI Chatbot")
@@ -148,6 +205,7 @@ if __name__ == "__main__":
     print("Type 'exit' to quit.\n")
 
     while True:
+
         question = input("You: ")
 
         if question.lower() == "exit":
@@ -159,9 +217,14 @@ if __name__ == "__main__":
             continue
 
         if question.lower() == "summary":
-            customer_issue = input("Enter customer complaint: ")
 
-            summary = generate_ticket_summary(customer_issue)
+            customer_issue = input(
+                "Enter customer complaint: "
+            )
+
+            summary = generate_ticket_summary(
+                customer_issue
+            )
 
             print("\nSupport Ticket Summary:\n")
             print(summary)
@@ -187,6 +250,9 @@ if __name__ == "__main__":
         print("\nChatbot:", answer)
 
         if escalation:
-            print("\n[!] Escalation required: Human support recommended.")
+            print(
+                "\n[!] Escalation required: "
+                "Human support recommended."
+            )
 
         print()
